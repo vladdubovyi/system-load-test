@@ -9,21 +9,6 @@ on:
 jobs:
   test-backend:
     runs-on: ubuntu-latest
-    
-    services:
-      postgres:
-        image: postgres:14
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: systemdesignsim_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
       - uses: actions/checkout@v3
@@ -34,21 +19,15 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Restore dependencies
-        run: |
-          cd backend/SystemDesignSimulator.Api
-          dotnet restore
+        run: dotnet restore backend/SystemDesignSimulator.Api.Tests
 
       - name: Build
-        run: |
-          cd backend/SystemDesignSimulator.Api
-          dotnet build --configuration Release --no-restore
+        run: dotnet build backend/SystemDesignSimulator.Api.Tests --configuration Release --no-restore
 
+      # The API is database-free (docs/specs/interview-platform.md §2.3), so
+      # the integration tests need no service container.
       - name: Test
-        run: |
-          cd backend/SystemDesignSimulator.Api
-          dotnet test --no-restore --verbosity normal
-        env:
-          ConnectionStrings__DefaultConnection: "Host=localhost;Database=systemdesignsim_test;Username=postgres;Password=postgres"
+        run: dotnet test backend/SystemDesignSimulator.Api.Tests --configuration Release --no-build --verbosity normal
 
   test-frontend:
     runs-on: ubuntu-latest
@@ -79,9 +58,43 @@ jobs:
       - name: Test
         run: npm test || echo "Tests skipped (no test script)"
 
+  test-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        run: npm run test:e2e
+        env:
+          CI: 'true'
+          # The suite mocks the API in the browser; the URL only has to be valid.
+          VITE_API_URL: http://localhost:5063
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 14
+
   build-check:
     runs-on: ubuntu-latest
-    needs: [test-backend, test-frontend]
+    needs: [test-backend, test-frontend, test-e2e]
     
     steps:
       - name: All checks passed

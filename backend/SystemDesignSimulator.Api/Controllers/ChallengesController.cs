@@ -1,136 +1,71 @@
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using SystemDesignSimulator.Api.Data;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+using SystemDesignSimulator.Api.Data;
+using SystemDesignSimulator.Api.Models;
 
 namespace SystemDesignSimulator.Api.Controllers;
 
+/// <summary>
+/// Read-only view of the challenge library. There is deliberately no write
+/// endpoint (docs/specs/interview-platform.md §2.3): the MVP is anonymous
+/// and database-free, so scenarios are authored in the seed source and
+/// edited on the spot inside rooms.
+/// </summary>
 [ApiController]
 [Route("api/[controller]")]
 public class ChallengesController : ControllerBase
 {
-    private readonly ApplicationDbContext _context;
-    private readonly ILogger<ChallengesController> _logger;
+    private readonly IChallengeCatalog _catalog;
 
-    public ChallengesController(ApplicationDbContext context, ILogger<ChallengesController> logger)
+    public ChallengesController(IChallengeCatalog catalog)
     {
-        _context = context;
-        _logger = logger;
+        _catalog = catalog;
     }
 
     [HttpGet]
-    public async Task<IActionResult> GetChallenges()
-    {
-        var challenges = await _context.Challenges
-            .Include(c => c.Scenario)
-            .Include(c => c.ChallengeComponents)
-            .OrderBy(c => c.CreatedAt)
-            .ToListAsync();
-
-        var result = challenges.Select(c => new
-        {
-            c.Id,
-            c.Name,
-            c.Slug,
-            c.Description,
-            c.OverviewContent,
-            c.VideoUrl,
-            c.Difficulty,
-            c.CreatedAt,
-            Scenario = c.Scenario != null ? new
-            {
-                c.Scenario.Id,
-                c.Scenario.DurationSeconds,
-                c.Scenario.BaseRps,
-                c.Scenario.SpikeMultiplier,
-                c.Scenario.SpikeChance,
-                c.Scenario.ReadRatio,
-                ScenarioConfig = JsonSerializer.Deserialize<JsonElement>(c.Scenario.ScenarioConfig),
-                ScoringWeights = JsonSerializer.Deserialize<JsonElement>(c.Scenario.ScoringWeights)
-            } : null,
-            AllowedComponents = c.ChallengeComponents.Select(cc => cc.ComponentType).ToList()
-        });
-
-        return Ok(result);
-    }
+    public IActionResult GetChallenges() =>
+        Ok(_catalog.Challenges.Select(ToDto));
 
     [HttpGet("{id:guid}")]
-    public async Task<IActionResult> GetChallenge(Guid id)
+    public IActionResult GetChallenge(Guid id)
     {
-        var challenge = await _context.Challenges
-            .Include(c => c.Scenario)
-            .Include(c => c.ChallengeComponents)
-            .FirstOrDefaultAsync(c => c.Id == id);
-
-        if (challenge == null)
-        {
-            return NotFound(new { error = "Challenge not found" });
-        }
-
-        var result = new
-        {
-            challenge.Id,
-            challenge.Name,
-            challenge.Slug,
-            challenge.Description,
-            challenge.OverviewContent,
-            challenge.VideoUrl,
-            challenge.Difficulty,
-            challenge.CreatedAt,
-            Scenario = challenge.Scenario != null ? new
-            {
-                challenge.Scenario.Id,
-                challenge.Scenario.DurationSeconds,
-                challenge.Scenario.BaseRps,
-                challenge.Scenario.SpikeMultiplier,
-                challenge.Scenario.SpikeChance,
-                challenge.Scenario.ReadRatio,
-                ScenarioConfig = JsonSerializer.Deserialize<JsonElement>(challenge.Scenario.ScenarioConfig),
-                ScoringWeights = JsonSerializer.Deserialize<JsonElement>(challenge.Scenario.ScoringWeights)
-            } : null,
-            AllowedComponents = challenge.ChallengeComponents.Select(cc => cc.ComponentType).ToList()
-        };
-
-        return Ok(result);
+        var challenge = _catalog.FindChallenge(id);
+        return challenge == null
+            ? NotFound(new { error = "Challenge not found" })
+            : Ok(ToDto(challenge));
     }
 
     [HttpGet("slug/{slug}")]
-    public async Task<IActionResult> GetChallengeBySlug(string slug)
+    public IActionResult GetChallengeBySlug(string slug)
     {
-        var challenge = await _context.Challenges
-            .Include(c => c.Scenario)
-            .Include(c => c.ChallengeComponents)
-            .FirstOrDefaultAsync(c => c.Slug == slug);
-
-        if (challenge == null)
-        {
-            return NotFound(new { error = "Challenge not found" });
-        }
-
-        var result = new
-        {
-            challenge.Id,
-            challenge.Name,
-            challenge.Slug,
-            challenge.Description,
-            challenge.OverviewContent,
-            challenge.VideoUrl,
-            challenge.Difficulty,
-            challenge.CreatedAt,
-            Scenario = challenge.Scenario != null ? new
-            {
-                challenge.Scenario.Id,
-                challenge.Scenario.DurationSeconds,
-                challenge.Scenario.BaseRps,
-                challenge.Scenario.SpikeMultiplier,
-                challenge.Scenario.SpikeChance,
-                challenge.Scenario.ReadRatio,
-                ScenarioConfig = JsonSerializer.Deserialize<JsonElement>(challenge.Scenario.ScenarioConfig),
-                ScoringWeights = JsonSerializer.Deserialize<JsonElement>(challenge.Scenario.ScoringWeights)
-            } : null,
-            AllowedComponents = challenge.ChallengeComponents.Select(cc => cc.ComponentType).ToList()
-        };
-
-        return Ok(result);
+        var challenge = _catalog.FindChallenge(slug);
+        return challenge == null
+            ? NotFound(new { error = "Challenge not found" })
+            : Ok(ToDto(challenge));
     }
+
+    /// <summary>The wire shape the frontend's <c>mapChallengeFromApi</c> expects; unchanged from the database-backed API.</summary>
+    private static object ToDto(Challenge challenge) => new
+    {
+        challenge.Id,
+        challenge.Name,
+        challenge.Slug,
+        challenge.Description,
+        challenge.OverviewContent,
+        challenge.VideoUrl,
+        challenge.Difficulty,
+        challenge.CreatedAt,
+        Scenario = challenge.Scenario != null ? new
+        {
+            challenge.Scenario.Id,
+            challenge.Scenario.DurationSeconds,
+            challenge.Scenario.BaseRps,
+            challenge.Scenario.SpikeMultiplier,
+            challenge.Scenario.SpikeChance,
+            challenge.Scenario.ReadRatio,
+            ScenarioConfig = JsonSerializer.Deserialize<JsonElement>(challenge.Scenario.ScenarioConfig),
+            ScoringWeights = JsonSerializer.Deserialize<JsonElement>(challenge.Scenario.ScoringWeights)
+        } : null,
+        AllowedComponents = challenge.ChallengeComponents.Select(cc => cc.ComponentType).ToList()
+    };
 }

@@ -1,5 +1,5 @@
 import type { PlacedComponent } from './types';
-import { COMPONENT_DEFS } from './types';
+import { getComponentDef } from './component-catalog';
 import {
   getScaleGroupMembers,
   getScalePrimaryId,
@@ -102,14 +102,19 @@ export function layoutScaleGroupMembers(members: PlacedComponent[]): void {
   const primary =
     members.find((member) => isScalePrimary(member)) ?? members[0];
   const anchor = ensureGroupAnchor(primary);
-  const def = COMPONENT_DEFS[primary.type];
+  const def = getComponentDef(primary.type);
   const cellW = def.width;
   const cellH = def.height;
 
+  // Primary first, then board order. Never the id: instance ids are random,
+  // positions set belt lengths and so travel times, and a seeded run must
+  // lay its instances out identically on every client
+  // (interview-platform.md §8).
+  const order = new Map(members.map((member, index) => [member.id, index]));
   const sorted = [...members].sort((a, b) => {
     if (a.id === primary.id) return -1;
     if (b.id === primary.id) return 1;
-    return a.id.localeCompare(b.id);
+    return order.get(a.id)! - order.get(b.id)!;
   });
 
   const cols = sorted.length <= 2 ? sorted.length : sorted.length <= 4 ? 2 : 3;
@@ -215,7 +220,7 @@ export function collectScaleGroupFrames(components: PlacedComponent[]): ScaleGro
     const members = getScaleGroupMembers(components, component.id);
     if (members.length <= 1) continue;
 
-    const def = COMPONENT_DEFS[component.type];
+    const def = getComponentDef(component.type);
     frames.push({
       primaryId: component.id,
       label: def.label,

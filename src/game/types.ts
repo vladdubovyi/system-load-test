@@ -1,3 +1,6 @@
+import type { ScriptedPhaseOutcome } from './objectives';
+import type { RequestFlowState } from './flow-types';
+
 // ComponentType is now a string to support dynamic components from backend
 // Legacy types for backward compatibility
 export type ComponentType = string;
@@ -9,7 +12,12 @@ export type LegacyComponentType =
   | 'database'
   | 'redis';
 
-export type RequestKind = 'create' | 'read';
+/**
+ * Request kinds are scenario-defined (spawn weights come from
+ * TrafficProfile.requestTypes): 'create' | 'read' for the URL shortener,
+ * 'check' for the rate limiter, 'feedLoad' for the feed, and so on.
+ */
+export type RequestKind = string;
 
 export type PortSide = 'in' | 'out';
 
@@ -37,6 +45,8 @@ export interface PlacedComponent {
   /** Fixed top-left anchor for laying out a scale group grid. */
   scaleAnchorX?: number;
   scaleAnchorY?: number;
+  /** Scenario-defined roles assigned by the user (TagDefinition ids). */
+  tags?: string[];
 }
 
 export interface ConveyorBelt {
@@ -46,17 +56,78 @@ export interface ConveyorBelt {
   capacity: number;
 }
 
+export type RequestState =
+  | 'traveling'
+  | 'queued'
+  | 'processing'
+  | 'done'
+  | 'dropped'
+  /** Terminal: the request could not take its next required flow step. */
+  | 'violated';
+
+/**
+ * One entry in a request's journey log. The sequence of events for a single
+ * request reads like a trace: spawned → arrived → (routed | processed → forwarded
+ * | returned) → … → completed | dropped | violated.
+ */
+export type RequestEventKind =
+  | 'spawned'
+  | 'arrived'
+  | 'routed'
+  | 'processed'
+  | 'forwarded'
+  /** Travelled back to the caller of a returnTo flow step. */
+  | 'returned'
+  | 'completed'
+  | 'dropped'
+  /** Terminated because the next required flow step was unsatisfiable. */
+  | 'violated';
+
+export interface RequestEvent {
+  kind: RequestEventKind;
+  /** Simulation time in seconds. */
+  at: number;
+  componentId?: string;
+  componentLabel?: string;
+  componentType?: ComponentType;
+  beltId?: string;
+  /** Human readable detail such as the next hop or a drop reason. */
+  detail?: string;
+  /** For `violated` events: the rule the request tripped (product-directions §4.4). */
+  ruleId?: string;
+}
+
 export interface Request {
   id: number;
   kind: RequestKind;
   colorIndex: number;
   celebrity: boolean;
+  /** 0..1 position along the current belt while traveling. */
   progress: number;
   beltId: string | null;
   currentComponentId: string | null;
   targetPortId: string | null;
-  state: 'traveling' | 'queued' | 'processing' | 'done' | 'dropped';
+  state: RequestState;
+  /** Total seconds spent waiting in component queues. */
   waitTime: number;
+  /** Simulation time the request entered the system. */
+  spawnedAt: number;
+  /** Simulation time the request completed or was dropped, if finished. */
+  finishedAt: number | null;
+  /** Progress units per second on the current belt (1 / travel seconds). */
+  travelSpeed: number;
+  /** Stable lateral offset in [-1, 1] so a stream spreads across the belt. */
+  lane: number;
+  /** Stable pseudo-random key in [0, 1) used for deterministic sub-sampling. */
+  visualKey: number;
+  /** Simulation time the request arrived at its current component (if queued). */
+  arrivedAt: number | null;
+  events: RequestEvent[];
+  /**
+   * Flow cursor when the active scenario defines a flow for this request's
+   * kind; null means the request is routed by the legacy heuristics.
+   */
+  flow: RequestFlowState | null;
 }
 
 export interface ComponentState {
@@ -88,9 +159,36 @@ export interface SimulationSnapshot {
   totalSpawned: number;
   totalCompleted: number;
   totalDropped: number;
+  /** Requests terminated by a flow violation (distinct from drops). */
+  totalViolated: number;
+  spawnedByKind: Record<string, number>;
+  completedByKind: Record<string, number>;
+  droppedByKind: Record<string, number>;
+  violatedByKind: Record<string, number>;
+  /** Violation tallies keyed `${kind}:${stepId}`, for the end-of-run report. */
+  violationsByStep: Record<string, number>;
   currentRps: number;
   spikeActive: boolean;
   message: string;
+  /** Traffic seed the run is generated from (spec §8). */
+  seed: number;
+  /** Scripted failure phases and their live state (product-directions §3.3). */
+  scriptedFailures: ScriptedFailureState[];
+}
+
+export interface ScriptedFailureState {
+  id: string;
+  label: string;
+  type: 'shutdown' | 'latency' | 'capacity' | 'partition';
+  atSeconds: number;
+  durationSeconds: number;
+  /** The component the phase hit; null until it fires, or when nothing matched. */
+  componentLabel: string | null;
+  fired: boolean;
+  skipped: boolean;
+  /** Simulation time the phase ends; null until fired. */
+  until: number | null;
+  active: boolean;
 }
 
 export const REQUEST_COLORS = [
@@ -198,6 +296,31 @@ export interface ComponentReport {
   utilizationPct: number;
 }
 
+/** One end-of-run win condition and how the run measured against it. */
+export interface ObjectiveResult {
+  /** Stable id: 'failures', 'violations' or `completion:${kind}`. */
+  id: string;
+  label: string;
+  /** Human-readable threshold, e.g. '≥ 95.0%'. */
+  target: string;
+  /** Human-readable measurement, e.g. '81.2% (812 of 1,000)'. */
+  actual: string;
+  met: boolean;
+  /** Dominant cause, present only when the objective failed. */
+  cause?: string;
+}
+
+/** Per-request-kind totals for the report's flow breakdown. */
+export interface FlowKindStat {
+  kind: string;
+  spawned: number;
+  completed: number;
+  dropped: number;
+  violated: number;
+  /** Completed share of spawned, 0..100. */
+  completionRate: number;
+}
+
 export interface SimulationReport {
   outcome: 'won' | 'lost';
   duration: number;
@@ -209,15 +332,26 @@ export interface SimulationReport {
   brokenServices: ComponentReport[];
   scaledServices: ComponentReport[];
   wastedResources: ComponentReport[];
-  missingComponents: ComponentType[];
   totalSpawned: number;
   totalCompleted: number;
   totalDropped: number;
+  /** Requests terminated by a flow violation. */
+  totalViolated: number;
   successRate: number;
+  /** Win conditions evaluated at the end of the run (spec §6). */
+  objectives: ObjectiveResult[];
+  /** True when every objective was met; with survival this decides the outcome. */
+  objectivesMet: boolean;
+  /** Per-request-kind breakdown; empty for scenarios without flows. */
+  flowStats: FlowKindStat[];
   peakRps: number;
   spikeEvents: number;
   availabilityPct: number;
+  /** Traffic seed the run was generated from (interview-platform.md §8). */
+  seed: number;
   recommendations: string[];
+  /** Scripted failure phases and what happened during each (product-directions §3.3). */
+  scriptedPhases: ScriptedPhaseOutcome[];
 }
 
 export const SCENARIO = {
